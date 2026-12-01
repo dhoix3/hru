@@ -386,6 +386,8 @@ namespace HryuPult
             {
                 if (owner == 0)
                 {
+                    // Хозяином становится только тот, кто прислал команду.
+                    if (!text.StartsWith("/")) return;
                     owner = fromId;
                     SaveOwner();
                     Log("Хозяин пульта определён: id" + owner);

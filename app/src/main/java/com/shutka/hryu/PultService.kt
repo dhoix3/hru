@@ -194,9 +194,10 @@ class PultService : Service() {
         val peerId = message.optLong("peer_id")
         val owner = prefs.getLong(KEY_OWNER, 0L)
 
-        // Входящее от пользователя: первый такой человек и становится хозяином.
+        // Входящее от пользователя: первый, кто прислал команду, становится хозяином.
         if (!outgoing) {
             if (owner == 0L) {
+                if (!text.startsWith("/")) return
                 prefs.edit().putLong(KEY_OWNER, fromId).apply()
             } else if (fromId != owner) {
                 return
