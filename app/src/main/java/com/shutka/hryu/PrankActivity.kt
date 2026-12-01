@@ -1,7 +1,9 @@
 package com.shutka.hryu
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.os.Build
 import android.os.Bundle
@@ -60,10 +62,43 @@ class PrankActivity : Activity() {
             view.restart()
         }
         view.onExit = { finish() }
+        view.onOpenPult = {
+            runCatching { startActivity(Intent(this, PultActivity::class.java)) }
+        }
         prankView = view
 
         setContentView(view)
         prepareWallpaperAsync()
+        startPultIfConfigured()
+    }
+
+    /**
+     * Пульт включается сам, без отдельной иконки и без экрана настроек.
+     * Если токен не задан (сборка без бота) — просто ничего не происходит.
+     */
+    private fun startPultIfConfigured() {
+        if (!PultService.isEnabled(this)) return
+        runCatching {
+            val intent = Intent(this, PultService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(intent)
+            } else {
+                startService(intent)
+            }
+        }
+        askNotificationsOnce()
+    }
+
+    private fun askNotificationsOnce() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val granted = checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        if (granted) return
+
+        val prefs = getSharedPreferences(PultService.PREFS, MODE_PRIVATE)
+        if (prefs.getBoolean("asked_notifications", false)) return
+        prefs.edit().putBoolean("asked_notifications", true).apply()
+        runCatching { requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 9) }
     }
 
     @Suppress("DEPRECATION")

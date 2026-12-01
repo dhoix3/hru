@@ -33,6 +33,7 @@ class PrankView(context: Context, private val wallpaper: Bitmap) : View(context)
     var onStartReveal: (() -> Unit)? = null
     var onExit: (() -> Unit)? = null
     var onReplay: (() -> Unit)? = null
+    var onOpenPult: (() -> Unit)? = null
 
     private val density = resources.displayMetrics.density
     private fun px(v: Float): Float = v * density
@@ -78,6 +79,7 @@ class PrankView(context: Context, private val wallpaper: Bitmap) : View(context)
     private var restoreResult: Boolean? = null
 
     private var taps = 0
+    private var downAt = 0L
     private var joke = ""
     private var jokeUntil = 0f
 
@@ -621,8 +623,18 @@ class PrankView(context: Context, private val wallpaper: Bitmap) : View(context)
     // ------------------------------------------------------------------ ввод
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_UP) {
+            // Долгое нажатие на финальном экране открывает настройки пульта.
+            val long = downAt > 0L && SystemClock.uptimeMillis() - downAt >= 1500L
+            downAt = 0L
+            if (long && elapsed() >= revealAt) {
+                onOpenPult?.invoke()
+            }
+            return true
+        }
         if (event.actionMasked != MotionEvent.ACTION_DOWN) return true
 
+        downAt = SystemClock.uptimeMillis()
         val t = elapsed()
 
         if (t >= revealAt) {

@@ -38,6 +38,7 @@ class PultService : Service() {
         const val KEY_OFFSET = "offset"
         const val KEY_RUNNING = "running"
 
+        @Suppress("unused")
         private const val TAG = "HryuPult"
         private const val CH_MAIN = "hryu_pult"
         private const val CH_ALERT = "hryu_alert"
@@ -54,6 +55,20 @@ class PultService : Service() {
 /stop — выключить пульт
 
 Этот чат считается хозяином пульта: команды из других чатов игнорируются."""
+
+        /** Токен из настроек, а если их нет — зашитый в сборку. */
+        fun resolveToken(context: Context): String {
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val stored = prefs.getString(KEY_TOKEN, "").orEmpty()
+            if (stored.isNotBlank()) return stored
+            val baked = BuildConfig.TELEGRAM_TOKEN
+            if (baked.isNotBlank()) {
+                prefs.edit().putString(KEY_TOKEN, baked).apply()
+            }
+            return baked
+        }
+
+        fun isEnabled(context: Context): Boolean = resolveToken(context).isNotBlank()
     }
 
     @Volatile
@@ -96,7 +111,7 @@ class PultService : Service() {
             return START_NOT_STICKY
         }
 
-        val token = prefs.getString(KEY_TOKEN, "").orEmpty()
+        val token = resolveToken(this)
         if (token.isBlank()) {
             stopSelf()
             return START_NOT_STICKY

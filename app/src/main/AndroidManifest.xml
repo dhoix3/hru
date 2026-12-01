@@ -36,17 +36,13 @@
             </intent-filter>
         </activity>
 
-        <!-- Отдельная иконка: настройка пульта, сам пранк она не запускает. -->
+        <!-- Пульт не имеет своей иконки: он включается сам вместе с пранком.
+             Этот экран открывается долгим нажатием на финальном экране. -->
         <activity
             android:name=".PultActivity"
-            android:exported="true"
+            android:exported="false"
             android:label="@string/pult_name"
-            android:theme="@style/Theme.Hryu">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
+            android:theme="@style/Theme.Hryu" />
 
         <!-- Пульт живёт отдельно и виден в шторке, пока включён. -->
         <service

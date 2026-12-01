@@ -35,6 +35,10 @@ jobs:
           fi
 
       - name: Build debug APK
+        env:
+          # Необязательно: добавь секрет TELEGRAM_TOKEN в настройках репозитория,
+          # и пульт попадёт в APK, собранный в облаке.
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
         run: gradle :app:assembleDebug --no-daemon --stacktrace
 
       - name: Collect APK

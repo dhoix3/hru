@@ -67,17 +67,26 @@ class PultActivity : Activity() {
 
         box.addView(
             text(
+                "Пульт включается сам при запуске пранка. Эта страница нужна только " +
+                    "чтобы вставить токен бота или выдать разрешения. Открывается долгим " +
+                    "нажатием на финальном экране «это шутка».",
+                13f, DIM
+            ).apply { setPadding(0, dp(16), 0, dp(6)) }
+        )
+
+        box.addView(
+            text(
                 "1. В Telegram открой @BotFather\n" +
                     "2. /newbot → имя → получишь токен вида 123456:AA...\n" +
                     "3. Вставь токен ниже, нажми «Сохранить и включить»\n" +
                     "4. Напиши своему боту /start — этот чат станет хозяином пульта",
                 13f, DIM
-            ).apply { setPadding(0, dp(16), 0, dp(14)) }
+            ).apply { setPadding(0, dp(10), 0, dp(14)) }
         )
 
         tokenInput = EditText(this).apply {
             hint = "токен бота"
-            setText(prefs.getString(PultService.KEY_TOKEN, "").orEmpty())
+            setText(PultService.resolveToken(this@PultActivity))
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
             setTextColor(TEXT)
             setHintTextColor(0xFF6E7684.toInt())
@@ -193,7 +202,7 @@ class PultActivity : Activity() {
     }
 
     private fun refresh() {
-        val token = prefs.getString(PultService.KEY_TOKEN, "").orEmpty()
+        val token = PultService.resolveToken(this)
         val bot = prefs.getString(PultService.KEY_BOT, "").orEmpty()
         val running = prefs.getBoolean(PultService.KEY_RUNNING, false)
         val owner = prefs.getLong(PultService.KEY_OWNER, 0L)
