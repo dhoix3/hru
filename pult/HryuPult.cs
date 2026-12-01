@@ -34,6 +34,10 @@ namespace HryuPult
 
         readonly JavaScriptSerializer json = new JavaScriptSerializer();
         readonly object gate = new object();
+        readonly object sendGate = new object();
+
+        DateTime lastSendAt = DateTime.MinValue;
+        DateTime blockedUntil = DateTime.MinValue;
 
         string token = "";
         string group = "";
@@ -446,6 +450,26 @@ namespace HryuPult
                 return;
             }
 
+            // VK ограничивает сообщества примерно 20 сообщениями в минуту на
+            // пользователя. Без паузы кнопка в несколько кликов упирается в
+            // flood control, и команды вообще перестают доходить.
+            lock (sendGate)
+            {
+                DateTime now = DateTime.Now;
+                if (now < blockedUntil)
+                {
+                    int wait = Math.Max(1, (int)Math.Ceiling((blockedUntil - now).TotalSeconds));
+                    Log("VK временно ограничил сообщения. Подожди " + wait + " с.");
+                    return;
+                }
+                if ((now - lastSendAt).TotalMilliseconds < 3000)
+                {
+                    Log("Не так часто: одна команда в 3 секунды.");
+                    return;
+                }
+                lastSendAt = now;
+            }
+
             string body = "&peer_id=" + owner +
                           "&message=" + Uri.EscapeDataString(command) +
                           "&random_id=" + DateTime.Now.Ticks % int.MaxValue;
@@ -455,6 +479,12 @@ namespace HryuPult
                 try
                 {
                     string response = Call("messages.send", body);
+                    if (response.IndexOf("\"error_code\":9", StringComparison.Ordinal) >= 0)
+                    {
+                        lock (sendGate) { blockedUntil = DateTime.Now.AddSeconds(60); }
+                        Log("VK ограничил отправку (flood control): подожди минуту.");
+                        return;
+                    }
                     if (response.IndexOf("\"error\"", StringComparison.Ordinal) >= 0)
                     {
                         Log("не отправилось: " + Shorten(response));

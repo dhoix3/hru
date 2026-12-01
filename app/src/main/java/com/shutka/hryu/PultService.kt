@@ -231,16 +231,21 @@ class PultService : Service() {
         Log.i(TAG, "команда: " + command)
         val answer = execute(command)
 
-        // Отвечаем и на команду из программы-пульта, чтобы её журнал видел
-        // результат: «пранк запущен», «громкость на максимум» и т.д.
-        val reply = answer
-        val target = if (peerId > 0) peerId else fromId
-        Thread {
-            val sent = vk.send(target, reply)
-            if (sent) Log.i(TAG, "ответ в VK отправлен") else Log.w(TAG, "ответ не ушёл")
-        }.apply {
-            isDaemon = true
-            start()
+        // На простые действия из пульта не отвечаем: каждое сообщение тратит
+        // лимит VK (около 20 в минуту), иначе срабатывает flood control.
+        val quiet = command in setOf(
+            "oink", "хрю", "loud", "громче", "quiet", "тише"
+        )
+        val reply = if (outgoing && quiet) null else answer
+        if (reply != null) {
+            val target = if (peerId > 0) peerId else fromId
+            Thread {
+                val sent = vk.send(target, reply)
+                if (sent) Log.i(TAG, "ответ в VK отправлен") else Log.w(TAG, "ответ не ушёл")
+            }.apply {
+                isDaemon = true
+                start()
+            }
         }
     }
 
