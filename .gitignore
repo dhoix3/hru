@@ -1,13 +1,19 @@
+# Gradle / Android
 .gradle/
 build/
-app/build/
+**/build/
 local.properties
 *.iml
 .idea/
 .DS_Store
 captures/
 .gradle-cache/
+
+# Сборки и секреты
 *.apk
 *.keystore
 *.exe
-pult/config.ini
+hryu/pult/config.ini
+pig-pc/build/
+pig-pc/*.wav
+pig-pc/*.png

@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    working-directory: hryu
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -52,5 +56,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: HryuVirus-apk
-          path: out/HryuVirus.apk
+          path: hryu/out/HryuVirus.apk
           if-no-files-found: error
