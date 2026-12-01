@@ -3,6 +3,7 @@ package com.shutka.hryu
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.KeyguardManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
@@ -17,6 +18,7 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.VibrationEffect
 import android.os.Vibrator
+import android.provider.Settings
 import android.util.Log
 import kotlin.random.Random
 
@@ -47,6 +49,7 @@ class PultService : Service() {
 
 /oink — хрюкнуть один раз (проверка звука)
 /prank — запустить полный пранк на телефоне
+/prank тихо — то же самое, но без звука
 /loud — громкость на максимум
 /quiet — вернуть прежнюю громкость
 /status — что сейчас с телефоном
@@ -228,8 +231,9 @@ class PultService : Service() {
         }
 
         val command = text.removePrefix("/").substringBefore(' ').substringBefore('@').lowercase()
-        Log.i(TAG, "команда: " + command)
-        val answer = execute(command)
+        val arg = text.removePrefix("/").substringAfter(' ', "").trim().lowercase()
+        Log.i(TAG, "команда: " + command + (if (arg.isNotBlank()) " " + arg else ""))
+        val answer = execute(command, arg)
 
         // На простые действия из пульта не отвечаем: каждое сообщение тратит
         // лимит VK (около 20 в минуту), иначе срабатывает flood control.
@@ -249,7 +253,7 @@ class PultService : Service() {
         }
     }
 
-    private fun execute(command: String): String = try {
+    private fun execute(command: String, arg: String = ""): String = try {
         when (command) {
             "start", "help", "помощь" -> HELP
 
@@ -259,9 +263,10 @@ class PultService : Service() {
             }
 
             "prank", "пранк" -> {
-                oink()
-                launchPrank()
-                "пранк запущен"
+                val silent = arg.contains("тих") || arg.contains("silent")
+                if (!silent) oink()
+                launchPrank(silent)
+                if (silent) "пранк запущен без звука" else "пранк запущен"
             }
 
             "loud", "громче" -> {
@@ -330,7 +335,7 @@ class PultService : Service() {
         vibrate(150)
     }
 
-    private fun launchPrank() {
+    private fun launchPrank(silent: Boolean = false) {
         val intent = Intent(this, PrankActivity::class.java).apply {
             addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK
@@ -338,21 +343,27 @@ class PultService : Service() {
                     or Intent.FLAG_ACTIVITY_SINGLE_TOP
             )
             putExtra(PrankActivity.EXTRA_REMOTE, true)
+            if (silent) putExtra(PrankActivity.EXTRA_SILENT, true)
         }
 
-        val started = runCatching {
-            startActivity(intent)
-            true
-        }.getOrElse {
-            Log.w(TAG, "startActivity: " + it.message)
-            false
-        }
-
-        // Android 10+ запрещает тихо открывать активность из фона. Если экран
-        // выключен или запуск не удался — показываем полноэкранное уведомление.
         val power = getSystemService(Context.POWER_SERVICE) as? PowerManager
         val screenOn = power?.isInteractive ?: true
-        if (!started || !screenOn) showPrankAlert()
+        val locked = (getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager)
+            ?.isKeyguardLocked == true
+        val overlay = Settings.canDrawOverlays(this)
+
+        // «Поверх других приложений» — единственное, что разрешает Android 10+
+        // открыть экран из фона без участия человека.
+        if (overlay) {
+            runCatching { startActivity(intent) }.onFailure {
+                Log.w(TAG, "startActivity: " + it.message)
+            }
+        }
+
+        // На заблокированном или выключенном экране дополнительно показываем
+        // полноэкранный вызов: он будит телефон и открывает пранк поверх замка.
+        if (!overlay || locked || !screenOn) showPrankAlert(silent)
+
         vibrate(250)
     }
 
@@ -425,13 +436,14 @@ class PultService : Service() {
             .build()
     }
 
-    private fun showPrankAlert() {
+    private fun showPrankAlert(silent: Boolean = false) {
         val open = PendingIntent.getActivity(
             this,
             3,
             Intent(this, PrankActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                .putExtra(PrankActivity.EXTRA_REMOTE, true),
+                .putExtra(PrankActivity.EXTRA_REMOTE, true)
+                .apply { if (silent) putExtra(PrankActivity.EXTRA_SILENT, true) },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
@@ -442,6 +454,8 @@ class PultService : Service() {
             .setContentIntent(open)
             .setFullScreenIntent(open, true)
             .setCategory(Notification.CATEGORY_ALARM)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setPriority(Notification.PRIORITY_HIGH)
             .setAutoCancel(true)
             .build()
 

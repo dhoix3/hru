@@ -2,6 +2,8 @@ package com.shutka.hryu
 
 import android.Manifest
 import android.app.Activity
+import android.app.KeyguardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -146,6 +148,12 @@ class PrankActivity : Activity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
+        }
+
+        // Если замок без пароля — убираем и «шторку», чтобы пранк был один.
+        val keyguard = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        if (keyguard != null && !keyguard.isDeviceSecure) {
+            runCatching { keyguard.requestDismissKeyguard(this, null) }
         }
     }
 

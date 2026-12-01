@@ -17,6 +17,10 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
+    <!-- Позволяет открыть пранк поверх заблокированного экрана даже из фона.
+         Android 10+ иначе запрещает приложению запускать экран самому. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
     <application
         android:name=".HryuApp"
         android:allowBackup="false"
@@ -31,6 +35,8 @@
             android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize"
             android:exported="true"
             android:screenOrientation="portrait"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
             android:theme="@style/Theme.Hryu.Fullscreen">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

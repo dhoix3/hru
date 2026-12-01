@@ -81,6 +81,11 @@ class PultActivity : Activity() {
         tools.addView(button("Фон") { askBackground() }, weight())
         box.addView(tools, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(10) })
 
+        box.addView(
+            button("Разрешить поверх экрана") { askOverlay() },
+            LinearLayout.LayoutParams(MATCH, WRAP)
+        )
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             box.addView(button("Разрешить всплывающий экран") { askFullScreen() })
         }
@@ -126,6 +131,13 @@ class PultActivity : Activity() {
                 ?.isIgnoringBatteryOptimizations(packageName) ?: false
         }.getOrDefault(false)
 
+        val overlayOk = Settings.canDrawOverlays(this)
+        val fullScreenOk = Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE ||
+            runCatching {
+                (getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager)
+                    .canUseFullScreenIntent()
+            }.getOrDefault(false)
+
         status.text = buildString {
             appendLine(
                 if (group > 0) "Сообщество: vk.com/club$group" else "Сообщество: не задано"
@@ -134,8 +146,10 @@ class PultActivity : Activity() {
             appendLine(
                 "Хозяин: " + if (owner > 0) "id$owner" else "не определён — напиши боту /start"
             )
-            append("Уведомления: " + if (notificationsOk) "разрешены" else "запрещены")
-            append("  ·  Фон: " + if (backgroundOk) "разрешён" else "ограничен")
+            appendLine("Уведомления: " + if (notificationsOk) "разрешены" else "запрещены")
+            appendLine("Фон: " + if (backgroundOk) "разрешён" else "ограничен")
+            appendLine("Поверх экрана: " + if (overlayOk) "разрешено" else "нет")
+            append("Всплывающий экран: " + if (fullScreenOk) "разрешён" else "нет")
         }
     }
 
@@ -181,6 +195,21 @@ class PultActivity : Activity() {
                 )
             )
         }.onFailure { toast("Открой настройки приложения вручную") }
+    }
+
+    private fun askOverlay() {
+        if (Settings.canDrawOverlays(this)) {
+            toast("Разрешение «поверх экрана» уже есть")
+            return
+        }
+        val direct = Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:$packageName")
+        )
+        runCatching { startActivity(direct) }.onFailure {
+            runCatching { startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)) }
+                .onFailure { toast("Открой настройки приложения вручную") }
+        }
     }
 
     override fun onRequestPermissionsResult(
