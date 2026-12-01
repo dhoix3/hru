@@ -13,6 +13,8 @@ object VolumeController {
     private const val PREFS = "hryu_volume"
     private const val KEY_PENDING = "pending"
     private const val KEY_SAVED = "saved_volume"
+    private const val KEY_RINGER = "saved_ringer"
+    private const val KEY_RINGER_PENDING = "ringer_pending"
 
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -43,6 +45,20 @@ object VolumeController {
             .getOrDefault(-1)
         if (maxIndex > 0) {
             runCatching { am.setStreamVolume(AudioManager.STREAM_MUSIC, targetVolume(am, maxIndex), 0) }
+        }
+
+        // Некоторые прошивки держат медиа-поток в mute — снимаем.
+        runCatching { am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0) }
+
+        // В беззвучном / вибро-режиме часть телефонов глушит и медиа.
+        // Запоминаем режим и временно включаем обычный, чтобы хрюк было слышно.
+        val ringer = runCatching { am.ringerMode }.getOrDefault(AudioManager.RINGER_MODE_NORMAL)
+        if (ringer != AudioManager.RINGER_MODE_NORMAL) {
+            p.edit()
+                .putInt(KEY_RINGER, ringer)
+                .putBoolean(KEY_RINGER_PENDING, true)
+                .apply()
+            runCatching { am.ringerMode = AudioManager.RINGER_MODE_NORMAL }
         }
     }
 
@@ -77,6 +93,13 @@ object VolumeController {
 
     private fun restoreSaved(context: Context, am: AudioManager): Boolean {
         val p = prefs(context)
+
+        if (p.getBoolean(KEY_RINGER_PENDING, false)) {
+            val ringer = p.getInt(KEY_RINGER, AudioManager.RINGER_MODE_NORMAL)
+            runCatching { am.ringerMode = ringer }
+            p.edit().putBoolean(KEY_RINGER_PENDING, false).remove(KEY_RINGER).apply()
+        }
+
         if (!p.getBoolean(KEY_PENDING, false)) return false
 
         val saved = p.getInt(KEY_SAVED, -1)

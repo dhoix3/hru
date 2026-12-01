@@ -1,6 +1,7 @@
 package com.shutka.hryu
 
 import android.app.Activity
+import android.content.Intent
 import android.graphics.Bitmap
 import android.os.Build
 import android.os.Bundle
@@ -14,6 +15,11 @@ import android.view.WindowManager
  */
 class PrankActivity : Activity() {
 
+    companion object {
+        /** Пранк запущен удалённо из Telegram — можно показать поверх блокировки. */
+        const val EXTRA_REMOTE = "com.shutka.hryu.REMOTE"
+    }
+
     private lateinit var prankView: PrankView
     private var pig: Bitmap? = null
 
@@ -24,6 +30,10 @@ class PrankActivity : Activity() {
         super.onCreate(savedInstanceState)
 
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
+        if (intent?.getBooleanExtra(EXTRA_REMOTE, false) == true) {
+            showOverLockScreen()
+        }
 
         // Хрюканье должно быть слышно, даже если телефон был почти на нуле.
         VolumeController.max(this)
@@ -54,6 +64,31 @@ class PrankActivity : Activity() {
 
         setContentView(view)
         prepareWallpaperAsync()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun showOverLockScreen() {
+        window.addFlags(
+            WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+                or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                or WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_REMOTE, false)) {
+            showOverLockScreen()
+        }
+        // Повторная команда из Telegram перезапускает пранк с начала.
+        VolumeController.max(this)
+        prepareWallpaperAsync()
+        prankView.restart()
     }
 
     override fun onResume() {

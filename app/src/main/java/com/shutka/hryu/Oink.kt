@@ -1,13 +1,23 @@
 package com.shutka.hryu
 
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
+import android.media.SoundPool
+import android.os.Build
+import android.util.Log
+import java.io.File
+import java.io.FileOutputStream
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.random.Random
+
+private const val TAG = "HryuPrank"
 
 /**
  * Хрюканье синтезируется прямо в коде: ни одного аудиофайла в проекте.
@@ -115,72 +125,208 @@ object OinkSynth {
     }
 }
 
-/** Держит несколько готовых «хрюков» и проигрывает их по кругу. */
-class OinkPlayer(private val rnd: Random) {
+/**
+ * Играет «хрю». Основной путь — SoundPool (он создан именно для коротких эффектов
+ * и не страдает от перезаписи статического буфера), запасной — AudioTrack в
+ * потоковом режиме, если SoundPool почему-то не смог загрузить сэмплы.
+ */
+class OinkPlayer(private val context: Context, private val rnd: Random) {
 
-    private class Voice(val track: AudioTrack) {
-        var started = false
+    private val attrs: AudioAttributes = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_MEDIA)
+        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+        .build()
+
+    private val soundPool: SoundPool? = try {
+        SoundPool.Builder().setMaxStreams(3).setAudioAttributes(attrs).build()
+    } catch (t: Throwable) {
+        Log.w(TAG, "SoundPool: " + t.message)
+        null
     }
 
-    private val voices = ArrayList<Voice>()
+    private val poolIds = ArrayList<Int>()
+    private val pcm = ArrayList<ShortArray>()
+    private val audioManager =
+        context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+
+    @Volatile
+    private var released = false
+
+    private var focusRequest: AudioFocusRequest? = null
 
     init {
-        repeat(4) {
-            createTrack()?.let { voices.add(Voice(it)) }
-        }
-    }
-
-    @Suppress("DEPRECATION")
-    private fun createTrack(): AudioTrack? {
-        return try {
-            val pcm = OinkSynth.oink(rnd)
-            val track = AudioTrack(
-                AudioManager.STREAM_MUSIC,
-                OinkSynth.SAMPLE_RATE,
-                AudioFormat.CHANNEL_OUT_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                pcm.size * 2,
-                AudioTrack.MODE_STATIC
-            )
-            if (track.state != AudioTrack.STATE_INITIALIZED) {
-                runCatching { track.release() }
-                return null
+        soundPool?.setOnLoadCompleteListener { _, sampleId, status ->
+            if (status == 0) {
+                synchronized(poolIds) { poolIds.add(sampleId) }
+            } else {
+                Log.w(TAG, "SoundPool: сэмпл $sampleId не загрузился, код $status")
             }
-            track.write(pcm, 0, pcm.size)
-            track.setVolume(1f)
-            track
-        } catch (t: Throwable) {
-            null
         }
+
+        // Пять разных «хрюков» — чтобы звук не повторялся один в один.
+        repeat(5) { index ->
+            val data = OinkSynth.oink(rnd)
+            pcm.add(data)
+            val id = try {
+                soundPool?.load(wavFile(index, data), 1) ?: 0
+            } catch (t: Throwable) {
+                0
+            }
+            if (id == 0) Log.w(TAG, "SoundPool не принял сэмпл $index")
+        }
+
+        requestFocus()
     }
 
     fun play() {
-        val voice = if (voices.isEmpty()) null else voices[rnd.nextInt(voices.size)]
-        if (voice == null) return
+        if (released) return
+        if (playFromPool()) return
+        playFromTrack()
+    }
+
+    private fun playFromPool(): Boolean {
+        val pool = soundPool ?: return false
+        val id = synchronized(poolIds) {
+            if (poolIds.isEmpty()) 0 else poolIds[rnd.nextInt(poolIds.size)]
+        }
+        if (id <= 0) return false
+        return try {
+            pool.play(id, 1f, 1f, 1, 0, 1f) != 0
+        } catch (t: Throwable) {
+            Log.w(TAG, "SoundPool.play: " + t.message)
+            false
+        }
+    }
+
+    /** Запасной путь: пишем PCM прямо в потоковом режиме на отдельном потоке. */
+    private fun playFromTrack() {
+        if (pcm.isEmpty()) return
+        val data = pcm[rnd.nextInt(pcm.size)]
         try {
-            if (!voice.started) {
-                voice.track.play()
-                voice.started = true
-            } else {
-                // У статического трека перед повтором нужно перезалить данные.
-                if (voice.track.playState == AudioTrack.PLAYSTATE_PLAYING) {
-                    voice.track.stop()
+            Thread {
+                var track: AudioTrack? = null
+                try {
+                    track = AudioTrack(
+                        attrs,
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(OinkSynth.SAMPLE_RATE)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build(),
+                        data.size * 2,
+                        AudioTrack.MODE_STREAM,
+                        AudioManager.AUDIO_SESSION_ID_GENERATE
+                    )
+                    if (track.state != AudioTrack.STATE_INITIALIZED) {
+                        Log.w(TAG, "AudioTrack не инициализировался")
+                        return@Thread
+                    }
+                    track.play()
+                    track.write(data, 0, data.size)
+                    Thread.sleep(data.size * 1000L / OinkSynth.SAMPLE_RATE + 120L)
+                    runCatching { track.stop() }
+                } catch (t: Throwable) {
+                    Log.w(TAG, "AudioTrack: " + t.message)
+                } finally {
+                    runCatching { track?.release() }
                 }
-                voice.track.reloadStaticData()
-                voice.track.play()
+            }.apply { isDaemon = true }.start()
+        } catch (t: Throwable) {
+            Log.w(TAG, "AudioTrack thread: " + t.message)
+        }
+    }
+
+    /**
+     * Просим аудио-фокус на время хрюканья. Если музыка играет — система
+     * приглушит её, а не выключит.
+     */
+    private fun requestFocus() {
+        val am = audioManager ?: return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                    .setAudioAttributes(attrs)
+                    .build()
+                focusRequest = request
+                am.requestAudioFocus(request)
+            } else {
+                @Suppress("DEPRECATION")
+                am.requestAudioFocus(
+                    null,
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+                )
             }
         } catch (t: Throwable) {
-            // Тихо игнорируем: устройство могло уйти в звонок или отобрать аудио.
+            Log.w(TAG, "audio focus: " + t.message)
         }
     }
 
     fun release() {
-        for (voice in voices) {
-            runCatching {
-                voice.track.stop()
-                voice.track.release()
+        if (released) return
+        released = true
+        runCatching { soundPool?.release() }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val request = focusRequest
+            if (request != null) {
+                runCatching { audioManager?.abandonAudioFocusRequest(request) }
             }
         }
-        voices.clear()
+        focusRequest = null
+        runCatching {
+            File(context.cacheDir, "").listFiles()
+                ?.filter { it.name.startsWith(WAV_PREFIX) }
+                ?.forEach { it.delete() }
+        }
+    }
+
+    /** SoundPool умеет играть только из файла, поэтому кладём PCM в WAV в кеш. */
+    private fun wavFile(index: Int, data: ShortArray): String {
+        val file = File(context.cacheDir, "$WAV_PREFIX$index.wav")
+        FileOutputStream(file).use { it.write(wavBytes(data)) }
+        return file.absolutePath
+    }
+
+    private fun wavBytes(data: ShortArray): ByteArray {
+        val out = ByteArray(44 + data.size * 2)
+
+        fun putInt(pos: Int, v: Int) {
+            out[pos] = (v and 0xFF).toByte()
+            out[pos + 1] = ((v shr 8) and 0xFF).toByte()
+            out[pos + 2] = ((v shr 16) and 0xFF).toByte()
+            out[pos + 3] = ((v shr 24) and 0xFF).toByte()
+        }
+
+        fun putShort(pos: Int, v: Int) {
+            out[pos] = (v and 0xFF).toByte()
+            out[pos + 1] = ((v shr 8) and 0xFF).toByte()
+        }
+
+        "RIFF".forEachIndexed { i, c -> out[i] = c.code.toByte() }
+        putInt(4, 36 + data.size * 2)
+        "WAVE".forEachIndexed { i, c -> out[8 + i] = c.code.toByte() }
+        "fmt ".forEachIndexed { i, c -> out[12 + i] = c.code.toByte() }
+        putInt(16, 16)
+        putShort(20, 1)
+        putShort(22, 1)
+        putInt(24, OinkSynth.SAMPLE_RATE)
+        putInt(28, OinkSynth.SAMPLE_RATE * 2)
+        putShort(32, 2)
+        putShort(34, 16)
+        "data".forEachIndexed { i, c -> out[36 + i] = c.code.toByte() }
+        putInt(40, data.size * 2)
+
+        var pos = 44
+        for (sample in data) {
+            out[pos] = (sample.toInt() and 0xFF).toByte()
+            out[pos + 1] = ((sample.toInt() shr 8) and 0xFF).toByte()
+            pos += 2
+        }
+        return out
+    }
+
+    private companion object {
+        const val WAV_PREFIX = "hryu_oink_"
     }
 }
+

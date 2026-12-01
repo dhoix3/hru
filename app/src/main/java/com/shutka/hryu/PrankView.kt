@@ -111,7 +111,7 @@ class PrankView(context: Context, private val wallpaper: Bitmap) : View(context)
         if (running) return
         segmentStart = SystemClock.uptimeMillis()
         running = true
-        if (player == null) player = OinkPlayer(rnd)
+        if (player == null) player = OinkPlayer(context.applicationContext, rnd)
         handler.removeCallbacks(ticker)
         handler.post(ticker)
         handler.removeCallbacks(oinkTick)
