@@ -192,8 +192,13 @@ class PultService : Service() {
             longPoll = VkClient.LongPoll(longPoll.server, longPoll.key, ts)
 
             for (update in updates) {
-                if (update.optString("type") != "message_new") continue
-                val message = update.optJSONObject("object")?.optJSONObject("message") ?: continue
+                // Команды из программы-пульта VK присылает как message_reply,
+                // а обычные сообщения — как message_new. Нужны оба вида.
+                val message = when (update.optString("type")) {
+                    "message_new" -> update.optJSONObject("object")?.optJSONObject("message")
+                    "message_reply" -> update.optJSONObject("object")
+                    else -> null
+                } ?: continue
                 handleMessage(vk, message)
             }
         }
@@ -226,16 +231,16 @@ class PultService : Service() {
         Log.i(TAG, "команда: " + command)
         val answer = execute(command)
 
-        val reply = if (!outgoing) answer else null
-        if (reply != null) {
-            val target = if (peerId > 0) peerId else fromId
-            Thread {
-                val sent = vk.send(target, reply)
-                if (!sent) Log.w(TAG, "ответ не ушёл")
-            }.apply {
-                isDaemon = true
-                start()
-            }
+        // Отвечаем и на команду из программы-пульта, чтобы её журнал видел
+        // результат: «пранк запущен», «громкость на максимум» и т.д.
+        val reply = answer
+        val target = if (peerId > 0) peerId else fromId
+        Thread {
+            val sent = vk.send(target, reply)
+            if (sent) Log.i(TAG, "ответ в VK отправлен") else Log.w(TAG, "ответ не ушёл")
+        }.apply {
+            isDaemon = true
+            start()
         }
     }
 

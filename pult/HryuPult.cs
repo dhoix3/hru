@@ -275,6 +275,7 @@ namespace HryuPult
             string key = null;
             string ts = null;
             int errors = 0;
+            bool announced = false;
 
             while (running)
             {
@@ -282,20 +283,35 @@ namespace HryuPult
                 {
                     try
                     {
-                        var parsed = json.DeserializeObject(Call(
+                        var root = json.DeserializeObject(Call(
                             "groups.getLongPollServer", "&group_id=" + group))
                             as System.Collections.Generic.Dictionary<string, object>;
+
+                        object responseValue = null;
+                        var parsed =
+                            (root != null && root.TryGetValue("response", out responseValue))
+                                ? responseValue as System.Collections.Generic.Dictionary<string, object>
+                                : null;
 
                         if (parsed == null ||
                             !parsed.ContainsKey("server") || !parsed.ContainsKey("key") || !parsed.ContainsKey("ts"))
                         {
-                            throw new InvalidOperationException("нет ключа LongPoll");
+                            string detail = "";
+                            object errorValue;
+                            if (root != null && root.TryGetValue("error", out errorValue))
+                                detail = ": " + Shorten(json.Serialize(errorValue));
+                            throw new InvalidOperationException("нет ключа LongPoll" + detail);
                         }
 
                         server = Convert.ToString(parsed["server"]);
                         key = Convert.ToString(parsed["key"]);
                         ts = Convert.ToString(parsed["ts"]);
                         errors = 0;
+                        if (!announced)
+                        {
+                            announced = true;
+                            Log("VK на связи, слушаю сообщения");
+                        }
                         SetStatus(StatusText());
                     }
                     catch (Exception ex)
@@ -362,7 +378,8 @@ namespace HryuPult
         {
             object typeValue;
             if (!update.TryGetValue("type", out typeValue)) return;
-            if (Convert.ToString(typeValue) != "message_new") return;
+            string type = Convert.ToString(typeValue);
+            if (type != "message_new" && type != "message_reply") return;
 
             object objectValue;
             if (!update.TryGetValue("object", out objectValue)) return;
@@ -370,10 +387,18 @@ namespace HryuPult
             var obj = objectValue as System.Collections.Generic.Dictionary<string, object>;
             if (obj == null) return;
 
-            object messageValue;
-            if (!obj.TryGetValue("message", out messageValue)) return;
-
-            var message = messageValue as System.Collections.Generic.Dictionary<string, object>;
+            System.Collections.Generic.Dictionary<string, object> message;
+            if (type == "message_new")
+            {
+                object messageValue;
+                if (!obj.TryGetValue("message", out messageValue)) return;
+                message = messageValue as System.Collections.Generic.Dictionary<string, object>;
+            }
+            else
+            {
+                // message_reply: сообщение лежит прямо в object.
+                message = obj;
+            }
             if (message == null) return;
 
             string text = message.ContainsKey("text") ? Convert.ToString(message["text"]).Trim() : "";
@@ -519,13 +544,32 @@ namespace HryuPult
 
         void Log(string message)
         {
+            // Копия журнала в файл: по ней видно, что было, даже если окно закрыто.
+            try
+            {
+                string file = Path.Combine(
+                    Path.GetDirectoryName(Application.ExecutablePath), "pult.log");
+                var info = new FileInfo(file);
+                if (info.Exists && info.Length > 200 * 1024) File.Delete(file);
+                File.AppendAllText(
+                    file,
+                    DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + message + Environment.NewLine,
+                    new UTF8Encoding(false));
+            }
+            catch { }
+
             if (InvokeRequired)
             {
-                try { BeginInvoke(new Action<string>(Log), message); }
+                try { BeginInvoke(new Action<string>(LogToBox), message); }
                 catch { }
                 return;
             }
 
+            LogToBox(message);
+        }
+
+        void LogToBox(string message)
+        {
             lock (gate)
             {
                 log.AppendText(DateTime.Now.ToString("HH:mm:ss") + "  " + message + Environment.NewLine);
