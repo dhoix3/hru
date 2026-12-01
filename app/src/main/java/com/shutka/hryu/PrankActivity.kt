@@ -69,15 +69,14 @@ class PrankActivity : Activity() {
 
         setContentView(view)
         prepareWallpaperAsync()
-        startPultIfConfigured()
+        startPult()
     }
 
     /**
-     * Пульт включается сам, без отдельной иконки и без экрана настроек.
-     * Если токен не задан (сборка без бота) — просто ничего не происходит.
+     * Пульт включается сам при запуске пранка: телефон начинает слушать
+     * команды из локальной Wi-Fi сети.
      */
-    private fun startPultIfConfigured() {
-        if (!PultService.isEnabled(this)) return
+    private fun startPult() {
         runCatching {
             val intent = Intent(this, PultService::class.java)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

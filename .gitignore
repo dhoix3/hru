@@ -9,3 +9,5 @@ captures/
 .gradle-cache/
 *.apk
 *.keystore
+*.exe
+pult/config.ini

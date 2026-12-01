@@ -11,20 +11,20 @@ import android.graphics.drawable.Icon
 import android.media.AudioManager
 import android.os.BatteryManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.util.Log
-import org.json.JSONObject
 import kotlin.random.Random
 
 /**
- * Фоновый «пульт»: слушает Telegram-бота через long polling и по команде
- * запускает пранк, хрюкает или выкручивает громкость.
+ * Фоновый пульт: слушает сообщения в сообществе VK и выполняет команды.
  *
- * Работает как foreground-сервис, поэтому его видно в шторке и его можно
- * выключить одной кнопкой. Никакого скрытого поведения.
+ * Работает как foreground-сервис: его видно в шторке, он выключается кнопкой
+ * «Выключить» и не делает ничего, кроме пранка.
  */
 class PultService : Service() {
 
@@ -32,13 +32,11 @@ class PultService : Service() {
         const val ACTION_STOP = "com.shutka.hryu.pult.STOP"
 
         const val PREFS = "hryu_pult"
-        const val KEY_TOKEN = "token"
-        const val KEY_BOT = "bot"
-        const val KEY_OWNER = "owner"
-        const val KEY_OFFSET = "offset"
         const val KEY_RUNNING = "running"
+        const val KEY_OWNER = "owner"
+        const val KEY_TOKEN = "token"
+        const val KEY_GROUP = "group"
 
-        @Suppress("unused")
         private const val TAG = "HryuPult"
         private const val CH_MAIN = "hryu_pult"
         private const val CH_ALERT = "hryu_alert"
@@ -54,27 +52,40 @@ class PultService : Service() {
 /status — что сейчас с телефоном
 /stop — выключить пульт
 
-Этот чат считается хозяином пульта: команды из других чатов игнорируются."""
+Первое сообщение в сообщество становится хозяином пульта: команды от
+остальных игнорируются."""
 
-        /** Токен из настроек, а если их нет — зашитый в сборку. */
+        /** Ключ сообщества: из настроек, иначе зашитый в сборку. */
         fun resolveToken(context: Context): String {
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             val stored = prefs.getString(KEY_TOKEN, "").orEmpty()
             if (stored.isNotBlank()) return stored
-            val baked = BuildConfig.TELEGRAM_TOKEN
-            if (baked.isNotBlank()) {
-                prefs.edit().putString(KEY_TOKEN, baked).apply()
-            }
+            val baked = BuildConfig.VK_TOKEN
+            if (baked.isNotBlank()) prefs.edit().putString(KEY_TOKEN, baked).apply()
             return baked
         }
 
-        fun isEnabled(context: Context): Boolean = resolveToken(context).isNotBlank()
+        /** id сообщества: из настроек, иначе зашитый в сборку. */
+        fun resolveGroup(context: Context): Long {
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val stored = prefs.getString(KEY_GROUP, "").orEmpty()
+            if (stored.isNotBlank()) return stored.toLongOrNull() ?: 0L
+            val baked = BuildConfig.VK_GROUP_ID
+            if (baked > 0L) prefs.edit().putString(KEY_GROUP, baked.toString()).apply()
+            return baked
+        }
+
+        fun isEnabled(context: Context): Boolean =
+            resolveToken(context).isNotBlank() && resolveGroup(context) > 0L
     }
 
     @Volatile
     private var running = false
 
     private var worker: Thread? = null
+
+    private var client: VkClient? = null
+
     private var player: OinkPlayer? = null
 
     private val prefs by lazy {
@@ -98,12 +109,17 @@ class PultService : Service() {
             return START_NOT_STICKY
         }
 
+        val token = resolveToken(this)
+        val group = resolveGroup(this)
+        if (token.isBlank() || group <= 0L) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
         prefs.edit().putBoolean(KEY_RUNNING, true).apply()
+
         try {
-            startForeground(
-                NOTIF_MAIN,
-                mainNotification("Слушаю Telegram-бота", "Команды: /prank, /oink, /stop")
-            )
+            startForeground(NOTIF_MAIN, buildMain("Подключаюсь к сообществу…"))
         } catch (t: Throwable) {
             Log.w(TAG, "startForeground: " + t.message)
             prefs.edit().putBoolean(KEY_RUNNING, false).apply()
@@ -111,16 +127,10 @@ class PultService : Service() {
             return START_NOT_STICKY
         }
 
-        val token = resolveToken(this)
-        if (token.isBlank()) {
-            stopSelf()
-            return START_NOT_STICKY
-        }
-
-        if (!running) {
+        if (worker == null) {
+            client = VkClient(token, group)
             running = true
-            worker = Thread { poll(token) }.apply {
-                name = "hryu-pult"
+            worker = Thread({ loop() }, "hryu-vk").apply {
                 isDaemon = true
                 start()
             }
@@ -130,9 +140,8 @@ class PultService : Service() {
     }
 
     override fun onDestroy() {
-        running = false
         prefs.edit().putBoolean(KEY_RUNNING, false).apply()
-        TelegramApi.cancel()
+        running = false
         worker?.interrupt()
         worker = null
         player?.release()
@@ -140,118 +149,137 @@ class PultService : Service() {
         super.onDestroy()
     }
 
-    // ------------------------------------------------------------- Telegram
+    // ------------------------------------------------------------------- связь
 
-    private fun poll(token: String) {
-        var offset = prefs.getLong(KEY_OFFSET, 0L)
-        var errors = 0
+    private fun loop() {
+        val vk = client ?: return
+        var longPoll = vk.longPollServer()
 
         while (running) {
-            val response = TelegramApi.getUpdates(token, offset)
-            if (!running) break
-
-            if (response == null) {
-                errors++
-                if (errors == 3) {
-                    updateMain("Нет связи с api.telegram.org — проверь сеть или включи VPN")
-                }
-                sleep(minOf(30000L, 1500L * errors))
-                continue
-            }
-            if (errors > 0) {
-                errors = 0
-                updateMain("Слушаю Telegram-бота: /prank, /oink, /stop")
-            }
-
-            if (!response.optBoolean("ok")) {
-                val code = response.optInt("error_code", 0)
-                updateMain(
-                    if (code == 401) "Telegram не принял токен бота"
-                    else "Telegram ответил ошибкой $code"
-                )
-                sleep(15000L)
+            if (longPoll == null) {
+                updateMain("Нет связи с api.vk.com — проверь интернет")
+                sleep(5000L)
+                longPoll = vk.longPollServer()
                 continue
             }
 
-            val updates = response.optJSONArray("result") ?: continue
-            for (i in 0 until updates.length()) {
-                val update = updates.optJSONObject(i) ?: continue
-                val id = update.optLong("update_id", -1L)
-                if (id >= offset) {
-                    offset = id + 1
-                    prefs.edit().putLong(KEY_OFFSET, offset).apply()
-                }
-                runCatching { handle(token, update) }
-                    .onFailure { Log.w(TAG, "handle: " + it.message) }
+            val result = vk.poll(longPoll.server, longPoll.key, longPoll.ts, 25)
+            if (result == null) {
+                // Ключ протух или сеть упала — берём новый сервер.
+                sleep(1500L)
+                longPoll = vk.longPollServer()
+                continue
+            }
+
+            val (ts, updates) = result
+            longPoll = VkClient.LongPoll(longPoll.server, longPoll.key, ts)
+            if (updates.isNotEmpty()) {
+                updateMain("Пульт на связи, жду команды")
+            }
+
+            for (update in updates) {
+                if (update.optString("type") != "message_new") continue
+                val message = update.optJSONObject("object")?.optJSONObject("message") ?: continue
+                handleMessage(vk, message)
             }
         }
     }
 
-    private fun handle(token: String, update: JSONObject) {
-        val message = update.optJSONObject("message") ?: return
-        val chat = message.optJSONObject("chat") ?: return
-        val chatId = chat.optLong("id", 0L)
-        if (chatId == 0L) return
+    private fun handleMessage(vk: VkClient, message: org.json.JSONObject) {
+        val text = message.optString("text").trim()
+        if (text.isBlank()) return
 
-        val text = message.optString("text", "").trim()
-        if (text.isEmpty()) return
-
-        // Первый, кто написал боту, становится хозяином пульта.
+        val outgoing = message.optInt("out", 0) == 1
+        val fromId = message.optLong("from_id")
+        val peerId = message.optLong("peer_id")
         val owner = prefs.getLong(KEY_OWNER, 0L)
-        if (owner != 0L && chatId != owner) {
-            TelegramApi.send(token, chatId, "Этот пульт принадлежит другому чату. Команды не приняты.")
-            return
-        }
-        if (owner == 0L) {
-            prefs.edit().putLong(KEY_OWNER, chatId).apply()
+
+        // Входящее от пользователя: первый такой человек и становится хозяином.
+        if (!outgoing) {
+            if (owner == 0L) {
+                prefs.edit().putLong(KEY_OWNER, fromId).apply()
+            } else if (fromId != owner) {
+                return
+            }
+        } else {
+            // Исходящее — команда от программы-пульта. Отсекаем свои же ответы:
+            // они никогда не начинаются со слэша.
+            if (!text.startsWith("/")) return
         }
 
-        val command = text.substringBefore(' ')
-            .lowercase()
-            .removePrefix("/")
-            .substringBefore('@')
+        val command = text.removePrefix("/").substringBefore(' ').substringBefore('@').lowercase()
+        val answer = execute(command)
 
+        val reply = if (!outgoing) answer else null
+        if (reply != null) {
+            val target = if (peerId > 0) peerId else fromId
+            Thread {
+                val sent = vk.send(target, reply)
+                if (!sent) Log.w(TAG, "ответ не ушёл")
+            }.apply {
+                isDaemon = true
+                start()
+            }
+        }
+    }
+
+    private fun execute(command: String): String = try {
         when (command) {
-            "", "start", "help", "помощь", "старт" ->
-                TelegramApi.send(token, chatId, HELP)
+            "start", "help", "помощь" -> HELP
 
-            "oink", "хрю", "хрюкни" -> {
+            "oink", "хрю" -> {
                 oink()
-                TelegramApi.send(token, chatId, "Хрю! 🐷")
+                "хрю"
             }
 
-            "prank", "hru", "пранк", "запусти" -> {
+            "prank", "пранк" -> {
                 oink()
                 launchPrank()
-                TelegramApi.send(token, chatId, "Запускаю пранк на телефоне.")
+                "пранк запущен"
             }
 
-            "loud", "громче", "volume" -> {
+            "loud", "громче" -> {
                 VolumeController.max(this)
-                TelegramApi.send(token, chatId, "Громкость медиа — на максимум.")
+                "громкость на максимум"
             }
 
-            "quiet", "тихо" -> {
+            "quiet", "тише" -> {
                 VolumeController.restore(this)
-                TelegramApi.send(token, chatId, "Вернул прежнюю громкость.")
+                "громкость возвращена"
             }
 
-            "status", "статус" -> TelegramApi.send(token, chatId, statusText(chatId))
+            "status", "статус" -> statusText()
 
-            "stop", "off", "выключись" -> {
-                TelegramApi.send(
-                    token,
-                    chatId,
-                    "Выключаю пульт. Включить снова — приложение «Хрю-пульт»."
-                )
-                stopSelf()
+            "stop", "выкл" -> {
+                Handler(Looper.getMainLooper()).postDelayed({ stopSelf() }, 600L)
+                "пульт выключается. Хрю."
             }
 
-            else -> TelegramApi.send(token, chatId, "Не знаю такую команду.\n\n$HELP")
+            else -> "Не понял «$command». /start — список команд."
         }
+    } catch (t: Throwable) {
+        Log.w(TAG, "command " + command + ": " + t.message)
+        "Не получилось: " + (t.message ?: "ошибка")
     }
 
-    // -------------------------------------------------------------- действия
+    private fun statusText(): String {
+        val audio = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val battery = runCatching {
+            (getSystemService(Context.BATTERY_SERVICE) as? BatteryManager)
+                ?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        }.getOrNull() ?: -1
+
+        val volume = runCatching {
+            audio?.getStreamVolume(AudioManager.STREAM_MUSIC)
+        }.getOrNull() ?: -1
+
+        return buildString {
+            appendLine("Телефон: " + (Build.MANUFACTURER + " " + Build.MODEL).trim())
+            appendLine("Заряд: " + if (battery >= 0) "$battery%" else "неизвестно")
+            appendLine("Громкость: $volume")
+            append("Пульт: слушаю сообщество")
+        }
+    }
 
     private fun oink() {
         if (player == null) player = OinkPlayer(applicationContext, Random.Default)
@@ -299,39 +327,13 @@ class PultService : Service() {
         }
     }
 
-    private fun statusText(chatId: Long): String {
-        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-        val volume = runCatching { am?.getStreamVolume(AudioManager.STREAM_MUSIC) }.getOrNull() ?: -1
-        val max = runCatching { am?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) }.getOrNull() ?: -1
-        val battery = runCatching {
-            (getSystemService(Context.BATTERY_SERVICE) as? BatteryManager)
-                ?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
-        }.getOrNull() ?: -1
-
-        return buildString {
-            appendLine("Пульт: работает")
-            appendLine("Чат: $chatId")
-            if (volume >= 0) appendLine("Громкость медиа: $volume из $max")
-            if (battery >= 0) appendLine("Батарея: $battery%")
-            append("Модель: ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
-        }
-    }
-
-    private fun sleep(millis: Long) {
-        try {
-            Thread.sleep(millis)
-        } catch (t: InterruptedException) {
-            Thread.currentThread().interrupt()
-        }
-    }
-
     // ----------------------------------------------------------- уведомления
 
     private fun createChannels() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
 
         val main = NotificationChannel(CH_MAIN, "Хрю-пульт", NotificationManager.IMPORTANCE_LOW)
-        main.description = "Уведомление о том, что пульт слушает Telegram-бота"
+        main.description = "Уведомление о том, что телефон ждёт команды из VK"
         main.setShowBadge(false)
 
         val alert = NotificationChannel(CH_ALERT, "Хрю-тревога", NotificationManager.IMPORTANCE_HIGH)
@@ -352,20 +354,11 @@ class PultService : Service() {
     /** Обновляет текст уже висящего уведомления пульта. */
     private fun updateMain(text: String) {
         runCatching {
-            notifications.notify(
-                NOTIF_MAIN,
-                mainNotification("Хрю-пульт включён", text)
-            )
+            notifications.notify(NOTIF_MAIN, buildMain(text))
         }
     }
 
-    private fun mainNotification(title: String, text: String): Notification {
-        val open = PendingIntent.getActivity(
-            this,
-            1,
-            Intent(this, PultActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+    private fun buildMain(text: String): Notification {
         val stop = PendingIntent.getService(
             this,
             2,
@@ -377,7 +370,6 @@ class PultService : Service() {
             .setSmallIcon(R.drawable.ic_stat_pig)
             .setContentTitle("Хрю-пульт включён")
             .setContentText(text)
-            .setContentIntent(open)
             .addAction(
                 Notification.Action.Builder(
                     Icon.createWithResource(this, R.drawable.ic_stat_pig),
@@ -410,14 +402,14 @@ class PultService : Service() {
             .setAutoCancel(true)
             .build()
 
-        val allowed = Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE ||
-            notifications.canUseFullScreenIntent()
-
-        if (!allowed) {
-            // Полноэкранные уведомления запрещены — хотя бы обычное покажем.
-            notifications.notify(NOTIF_ALERT, notification)
-            return
-        }
         runCatching { notifications.notify(NOTIF_ALERT, notification) }
+    }
+
+    private fun sleep(millis: Long) {
+        try {
+            Thread.sleep(millis)
+        } catch (t: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
     }
 }

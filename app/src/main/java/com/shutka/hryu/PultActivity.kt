@@ -6,18 +6,15 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
-import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
-import android.text.InputType
 import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.Button
-import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -25,8 +22,8 @@ import android.widget.Toast
 import kotlin.random.Random
 
 /**
- * Экран настройки «пульта» — управление пранком через Telegram-бота.
- * Открывается отдельной иконкой «Хрю-пульт», на сам пранк не влияет.
+ * Служебный экран пульта: показывает, на связи ли телефон, и выдаёт разрешения.
+ * Открывается долгим нажатием на финальном экране пранка, отдельной иконки нет.
  */
 class PultActivity : Activity() {
 
@@ -41,11 +38,6 @@ class PultActivity : Activity() {
         const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
     }
 
-    private val prefs by lazy {
-        getSharedPreferences(PultService.PREFS, Context.MODE_PRIVATE)
-    }
-
-    private lateinit var tokenInput: EditText
     private lateinit var status: TextView
     private var testPlayer: OinkPlayer? = null
 
@@ -63,50 +55,28 @@ class PultActivity : Activity() {
         scroll.addView(box, ViewGroup.LayoutParams(MATCH, WRAP))
 
         box.addView(text("🐷 Хрю-пульт", 26f, TEXT, bold = true))
-        box.addView(text("Управление пранком из Telegram", 14f, DIM))
+        box.addView(text("Управление пранком из сообщества VK", 14f, DIM))
 
         box.addView(
             text(
-                "Пульт включается сам при запуске пранка. Эта страница нужна только " +
-                    "чтобы вставить токен бота или выдать разрешения. Открывается долгим " +
-                    "нажатием на финальном экране «это шутка».",
+                "Пульт включается сам при запуске пранка. Напиши сообществу в VK " +
+                    "команду /start — этот диалог станет хозяином пульта. Команды из " +
+                    "других диалогов игнорируются.",
                 13f, DIM
             ).apply { setPadding(0, dp(16), 0, dp(6)) }
         )
 
-        box.addView(
-            text(
-                "1. В Telegram открой @BotFather\n" +
-                    "2. /newbot → имя → получишь токен вида 123456:AA...\n" +
-                    "3. Вставь токен ниже, нажми «Сохранить и включить»\n" +
-                    "4. Напиши своему боту /start — этот чат станет хозяином пульта",
-                13f, DIM
-            ).apply { setPadding(0, dp(10), 0, dp(14)) }
-        )
-
-        tokenInput = EditText(this).apply {
-            hint = "токен бота"
-            setText(PultService.resolveToken(this@PultActivity))
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
-            setTextColor(TEXT)
-            setHintTextColor(0xFF6E7684.toInt())
-            setBackgroundColor(CARD)
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-        }
-        box.addView(tokenInput, LinearLayout.LayoutParams(MATCH, WRAP))
-
-        box.addView(button("Сохранить и включить", primary = true) { saveToken() })
-        box.addView(button("Выключить пульт") { stopPult() })
-
-        status = text("", 13f, DIM).apply {
-            setPadding(0, dp(18), 0, dp(6))
-            setLineSpacing(dp(4).toFloat(), 1f)
+        status = text("", 15f, TEXT).apply {
+            setPadding(0, dp(14), 0, dp(6))
+            setLineSpacing(dp(5).toFloat(), 1f)
         }
         box.addView(status)
 
-        val tools = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
+        box.addView(button("Хрюкнуть сейчас", primary = true) { testOink() })
+        box.addView(button("Запустить пранк сейчас") { testPrank() })
+        box.addView(button("Выключить пульт") { stopPult() })
+
+        val tools = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         tools.addView(button("Уведомления") { askNotifications() }, weight())
         tools.addView(button("Фон") { askBackground() }, weight())
         box.addView(tools, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(10) })
@@ -115,22 +85,13 @@ class PultActivity : Activity() {
             box.addView(button("Разрешить всплывающий экран") { askFullScreen() })
         }
 
-        box.addView(text("— проверка —", 12f, DIM).apply { setPadding(0, dp(26), 0, dp(4)) })
-        box.addView(button("Хрюкнуть сейчас") { testOink() })
-        box.addView(button("Запустить пранк сейчас") { testPrank() })
-
         box.addView(
             text(
-                "Команды бота:\n" +
-                    "/oink — хрюкнуть\n" +
-                    "/prank — полный пранк на 30 секунд\n" +
-                    "/loud — громкость на максимум\n" +
-                    "/quiet — вернуть громкость\n" +
-                    "/status — состояние телефона\n" +
-                    "/stop — выключить пульт\n\n" +
-                    "Пульт работает, пока висит уведомление в шторке. " +
-                    "Если экран выключен, пранк может прийти всплывающим уведомлением — " +
-                    "это ограничение Android, а не баг.",
+                "Если пранк не приходит, а экран телефона выключен — Android запрещает " +
+                    "открывать приложение из фона. Нажми всплывающее уведомление «Хрю-вирус " +
+                    "detected».\n\n" +
+                    "Эта страница открывается долгим нажатием (1,5 сек) на финальном экране " +
+                    "«ХРЮ! ЭТО ШУТКА».",
                 12f, 0xFF7C8494.toInt()
             ).apply { setPadding(0, dp(26), 0, 0); setLineSpacing(dp(4).toFloat(), 1f) }
         )
@@ -149,63 +110,13 @@ class PultActivity : Activity() {
         super.onDestroy()
     }
 
-    // ------------------------------------------------------------- действия
-
-    private fun saveToken() {
-        val token = tokenInput.text.toString().trim()
-        if (token.isBlank()) {
-            toast("Вставь токен от @BotFather")
-            return
-        }
-        if (!token.contains(":")) {
-            toast("Токен должен выглядеть так: 123456:AA...")
-            return
-        }
-
-        status.text = "Проверяю токен…"
-        Thread {
-            val bot = TelegramApi.getMe(token)
-            runOnUiThread {
-                if (bot == null) {
-                    status.text = "Токен не подошёл. Проверь, что скопировал его целиком."
-                } else {
-                    prefs.edit()
-                        .putString(PultService.KEY_TOKEN, token)
-                        .putString(PultService.KEY_BOT, bot)
-                        .apply()
-                    startPult()
-                    refresh()
-                    toast("Готово. Напиши @$bot команду /start")
-                }
-            }
-        }.apply { isDaemon = true }.start()
-    }
-
-    private fun startPult() {
-        val intent = Intent(this, PultService::class.java)
-        runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                startForegroundService(intent)
-            } else {
-                startService(intent)
-            }
-            prefs.edit().putBoolean(PultService.KEY_RUNNING, true).apply()
-        }.onFailure {
-            toast("Не смог включить пульт: " + it.message)
-        }
-    }
-
-    private fun stopPult() {
-        stopService(Intent(this, PultService::class.java))
-        prefs.edit().putBoolean(PultService.KEY_RUNNING, false).apply()
-        refresh()
-    }
+    // ------------------------------------------------------------- состояние
 
     private fun refresh() {
-        val token = PultService.resolveToken(this)
-        val bot = prefs.getString(PultService.KEY_BOT, "").orEmpty()
+        val prefs = getSharedPreferences(PultService.PREFS, Context.MODE_PRIVATE)
         val running = prefs.getBoolean(PultService.KEY_RUNNING, false)
         val owner = prefs.getLong(PultService.KEY_OWNER, 0L)
+        val group = PultService.resolveGroup(this)
 
         val notificationsOk = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
@@ -216,13 +127,23 @@ class PultActivity : Activity() {
         }.getOrDefault(false)
 
         status.text = buildString {
-            appendLine("Бот: " + if (bot.isNotEmpty()) "@$bot" else "не подключён")
-            appendLine("Токен: " + if (token.isEmpty()) "нет" else "сохранён")
-            appendLine("Пульт: " + if (running) "включён" else "выключен")
-            appendLine("Хозяин: " + if (owner != 0L) owner.toString() else "напиши боту /start")
+            appendLine(
+                if (group > 0) "Сообщество: vk.com/club$group" else "Сообщество: не задано"
+            )
+            appendLine("Пульт: " + if (running) "включён, ждёт команды" else "выключен")
+            appendLine(
+                "Хозяин: " + if (owner > 0) "id$owner" else "не определён — напиши боту /start"
+            )
             append("Уведомления: " + if (notificationsOk) "разрешены" else "запрещены")
             append("  ·  Фон: " + if (backgroundOk) "разрешён" else "ограничен")
         }
+    }
+
+    private fun stopPult() {
+        stopService(Intent(this, PultService::class.java))
+        getSharedPreferences(PultService.PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(PultService.KEY_RUNNING, false).apply()
+        refresh()
     }
 
     // ----------------------------------------------------------- разрешения
