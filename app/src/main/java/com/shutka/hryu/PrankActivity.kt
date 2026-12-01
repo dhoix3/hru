@@ -5,11 +5,16 @@ import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
 import android.util.DisplayMetrics
 import android.view.View
 import android.view.WindowManager
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
 
 /**
  * Полноэкранный пранк. Ставит свинку на обои, хрюкает и «зависает» на 30 секунд.
@@ -18,18 +23,41 @@ import android.view.WindowManager
 class PrankActivity : Activity() {
 
     companion object {
-        /** Пранк запущен удалённо из Telegram — можно показать поверх блокировки. */
+        /** Пранк запущен удалённо из пульта — можно показать поверх блокировки. */
         const val EXTRA_REMOTE = "com.shutka.hryu.REMOTE"
+
+        /** Отладочный запуск без звука: экран и обои работают, хрюканья нет. */
+        const val EXTRA_SILENT = "com.shutka.hryu.SILENT"
+
+        /** Пульт включаем после первого кадра, чтобы пранк успел появиться. */
+        private const val PULT_DELAY_MS = 900L
     }
 
-    private lateinit var prankView: PrankView
+    private var prankView: PrankView? = null
     private var pig: Bitmap? = null
+    private var silent = false
 
     @Volatile
     private var closed = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        silent = intent?.getBooleanExtra(EXTRA_SILENT, false) == true
+
+        // Ни один шаг пранка не должен ронять приложение: если что-то пойдёт
+        // не так, покажем причину на экране вместо «приложение остановлено».
+        try {
+            setUp()
+        } catch (t: Throwable) {
+            CrashLog.step(this, "onCreate: " + t)
+            CrashLog.save(this, Thread.currentThread(), t)
+            showFailure(t)
+        }
+    }
+
+    private fun setUp() {
+        CrashLog.step(this, "PrankActivity: старт")
 
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
@@ -38,7 +66,7 @@ class PrankActivity : Activity() {
         }
 
         // Хрюканье должно быть слышно, даже если телефон был почти на нуле.
-        VolumeController.max(this)
+        if (!silent) VolumeController.max(this)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             window.attributes = window.attributes.apply {
@@ -50,14 +78,18 @@ class PrankActivity : Activity() {
         val size = realScreenSize()
         val bitmap = PigArt.wallpaper(size[0], size[1])
         pig = bitmap
+        CrashLog.step(this, "обои нарисованы " + bitmap.width + "x" + bitmap.height)
 
-        val view = PrankView(this, bitmap)
+        val view = PrankView(this, bitmap, silent)
         view.onStartReveal = {
             restoreWallpaperAsync()
             VolumeController.restore(this)
+            // Разрешение на уведомления нужно пульту, и лучше просить его в конце,
+            // когда пранк уже показан, а не поверх «зависания».
+            askNotificationsOnce()
         }
         view.onReplay = {
-            VolumeController.max(this)
+            if (!silent) VolumeController.max(this)
             prepareWallpaperAsync()
             view.restart()
         }
@@ -69,23 +101,27 @@ class PrankActivity : Activity() {
 
         setContentView(view)
         prepareWallpaperAsync()
-        startPult()
+        startPultSoon()
+        CrashLog.step(this, "пранк показан")
     }
 
-    /**
-     * Пульт включается сам при запуске пранка: телефон начинает слушать
-     * команды из локальной Wi-Fi сети.
-     */
+    /** Пульт включается сам, но чуть позже — чтобы не мешать первому кадру. */
+    private fun startPultSoon() {
+        runCatching {
+            window.decorView.postDelayed({ startPult() }, PULT_DELAY_MS)
+        }
+    }
+
     private fun startPult() {
         runCatching {
+            CrashLog.step(this, "запускаю пульт")
             val intent = Intent(this, PultService::class.java)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 startForegroundService(intent)
             } else {
                 startService(intent)
             }
-        }
-        askNotificationsOnce()
+        }.onFailure { CrashLog.step(this, "пульт не запустился: " + it.message) }
     }
 
     private fun askNotificationsOnce() {
@@ -116,23 +152,25 @@ class PrankActivity : Activity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (intent.getBooleanExtra(EXTRA_REMOTE, false)) {
-            showOverLockScreen()
+        runCatching {
+            if (intent.getBooleanExtra(EXTRA_REMOTE, false)) {
+                showOverLockScreen()
+            }
+            // Повторная команда из пульта перезапускает пранк с начала.
+            if (!silent) VolumeController.max(this)
+            prepareWallpaperAsync()
+            prankView?.restart()
         }
-        // Повторная команда из Telegram перезапускает пранк с начала.
-        VolumeController.max(this)
-        prepareWallpaperAsync()
-        prankView.restart()
     }
 
     override fun onResume() {
         super.onResume()
-        goImmersive()
+        runCatching { goImmersive() }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) goImmersive()
+        if (hasFocus) runCatching { goImmersive() }
     }
 
     @Suppress("DEPRECATION")
@@ -150,15 +188,15 @@ class PrankActivity : Activity() {
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
         // Сначала «не пускаем», но 7 тапов по экрану всегда дают выход.
-        prankView.onBackAttempt()
+        prankView?.onBackAttempt()
     }
 
     @Suppress("DEPRECATION")
     private fun realScreenSize(): IntArray {
         val metrics = DisplayMetrics()
         windowManager.defaultDisplay.getRealMetrics(metrics)
-        val w = metrics.widthPixels.coerceIn(720, 1600)
-        val h = metrics.heightPixels.coerceIn(1280, 3200)
+        val w = metrics.widthPixels.coerceIn(720, 1440)
+        val h = metrics.heightPixels.coerceIn(1280, 2560)
         return intArrayOf(w, h)
     }
 
@@ -170,37 +208,97 @@ class PrankActivity : Activity() {
         val bitmap = pig ?: return
         val app = applicationContext
         Thread {
-            if (WallpaperController.isPending(app)) {
-                WallpaperController.restore(app)
-            }
-            WallpaperController.apply(app, bitmap)
-            // Если экран закрыли, пока обои ещё ставились, — сразу откатываем.
-            if (closed) {
-                WallpaperController.restore(app)
-            }
+            runCatching {
+                if (WallpaperController.isPending(app)) {
+                    WallpaperController.restore(app)
+                }
+                WallpaperController.apply(app, bitmap)
+                // Если экран закрыли, пока обои ещё ставились, — сразу откатываем.
+                if (closed) {
+                    WallpaperController.restore(app)
+                }
+            }.onFailure { CrashLog.step(app, "обои: " + it.message) }
         }.apply { isDaemon = true }.start()
     }
 
     private fun restoreWallpaperAsync() {
         val app = applicationContext
         Thread {
-            val ok = WallpaperController.restore(app)
+            val ok = runCatching { WallpaperController.restore(app) }.getOrDefault(false)
             runOnUiThread {
                 if (!isFinishing && !isDestroyed) {
-                    prankView.setRestoreResult(ok)
+                    prankView?.setRestoreResult(ok)
                 }
             }
         }.apply { isDaemon = true }.start()
     }
 
+    /** Экран с причиной сбоя — лучше, чем молчаливое закрытие приложения. */
+    private fun showFailure(error: Throwable) {
+        try {
+            val text = buildString {
+                appendLine("Пранк не запустился")
+                appendLine()
+                appendLine(error.javaClass.simpleName + ": " + (error.message ?: ""))
+                appendLine()
+                appendLine(
+                    "Телефон: " + Build.MANUFACTURER + " " + Build.MODEL +
+                        " / Android " + Build.VERSION.RELEASE
+                )
+                appendLine()
+                append((CrashLog.read(this@PrankActivity) ?: "").take(2500))
+            }
+
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setBackgroundColor(0xFF101218.toInt())
+                setPadding(dp(18), dp(28), dp(18), dp(28))
+            }
+
+            box.addView(
+                TextView(this).apply {
+                    this.text = text
+                    textSize = 12.5f
+                    typeface = Typeface.MONOSPACE
+                    setTextColor(0xFFF2F3F7.toInt())
+                    setTextIsSelectable(true)
+                }
+            )
+
+            box.addView(
+                Button(this).apply {
+                    this.text = "Закрыть"
+                    setOnClickListener { finish() }
+                }
+            )
+
+            val scroll = ScrollView(this).apply { setBackgroundColor(0xFF101218.toInt()) }
+            scroll.addView(box)
+            setContentView(scroll)
+        } catch (t: Throwable) {
+            runCatching {
+                setContentView(
+                    TextView(this).apply {
+                        text = "Не запустилось: " + (error.message ?: error.javaClass.simpleName)
+                    }
+                )
+            }
+        }
+    }
+
+    private fun dp(value: Int): Int =
+        (value * resources.displayMetrics.density).toInt()
+
     override fun onDestroy() {
         closed = true
-        VolumeController.restore(this)
-        if (WallpaperController.isPending(this)) {
-            val app = applicationContext
-            Thread {
-                WallpaperController.restore(app)
-            }.apply { isDaemon = true }.start()
+        runCatching { VolumeController.restore(this) }
+        runCatching {
+            if (WallpaperController.isPending(this)) {
+                val app = applicationContext
+                Thread {
+                    runCatching { WallpaperController.restore(app) }
+                }.apply { isDaemon = true }.start()
+            }
         }
         super.onDestroy()
     }

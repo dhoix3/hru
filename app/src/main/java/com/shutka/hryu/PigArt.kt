@@ -89,10 +89,34 @@ object PigArt {
         canvas.restore()
     }
 
-    /** Обои: розовый градиент, россыпь свинок, большая свинья и надпись. */
+    /**
+     * Обои: розовый градиент, россыпь свинок, большая свинья и надпись.
+     *
+     * Рисование обоев — самая тяжёлая операция при запуске, поэтому здесь три
+     * попытки: полный размер, уменьшенный и в крайнем случае однотонный фон.
+     * Телефон не должен падать из-за нехватки памяти.
+     */
     fun wallpaper(width: Int, height: Int): Bitmap {
-        val w = width.coerceIn(360, 1600)
-        val h = height.coerceIn(640, 3200)
+        return try {
+            render(width, height)
+        } catch (t: Throwable) {
+            android.util.Log.w("HryuPrank", "обои: " + t.message)
+            try {
+                render(width / 2, height / 2)
+            } catch (t2: Throwable) {
+                plain()
+            }
+        }
+    }
+
+    private fun plain(): Bitmap =
+        Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(0xFFF7A8C4.toInt())
+        }
+
+    private fun render(width: Int, height: Int): Bitmap {
+        val w = width.coerceIn(360, 1440)
+        val h = height.coerceIn(640, 2560)
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
 

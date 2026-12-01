@@ -28,7 +28,12 @@ import kotlin.random.Random
  * Весь экран пранка рисуется здесь вручную: фейковый рабочий стол,
  * диалог «вируса», глитчи и финальный экран «это шутка».
  */
-class PrankView(context: Context, private val wallpaper: Bitmap) : View(context) {
+class PrankView(
+    context: Context,
+    private val wallpaper: Bitmap,
+    /** Тихая проверка: всё рисуется как обычно, но хрюканье не включается. */
+    private val silent: Boolean = false
+) : View(context) {
 
     var onStartReveal: (() -> Unit)? = null
     var onExit: (() -> Unit)? = null
@@ -113,7 +118,9 @@ class PrankView(context: Context, private val wallpaper: Bitmap) : View(context)
         if (running) return
         segmentStart = SystemClock.uptimeMillis()
         running = true
-        if (player == null) player = OinkPlayer(context.applicationContext, rnd)
+        if (!silent && player == null) {
+            player = runCatching { OinkPlayer(context.applicationContext, rnd) }.getOrNull()
+        }
         handler.removeCallbacks(ticker)
         handler.post(ticker)
         handler.removeCallbacks(oinkTick)
@@ -174,7 +181,7 @@ class PrankView(context: Context, private val wallpaper: Bitmap) : View(context)
         override fun run() {
             if (!running) return
             if (elapsed() < revealAt) {
-                player?.play()
+                if (!silent) player?.play()
                 buzz(18)
                 invalidate()
             }
@@ -227,6 +234,15 @@ class PrankView(context: Context, private val wallpaper: Bitmap) : View(context)
     }
 
     override fun onDraw(canvas: Canvas) {
+        try {
+            drawFrame(canvas)
+        } catch (t: Throwable) {
+            // Ошибка рисования не должна закрывать пранк.
+            runCatching { canvas.drawColor(DARK) }
+        }
+    }
+
+    private fun drawFrame(canvas: Canvas) {
         super.onDraw(canvas)
         if (width <= 0 || height <= 0) return
 

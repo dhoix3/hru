@@ -109,28 +109,38 @@ class PultService : Service() {
             return START_NOT_STICKY
         }
 
+        // Сервис запускается через startForegroundService, а он требует, чтобы
+        // startForeground() был вызван в любом случае: иначе Android убивает
+        // приложение через пять секунд.
+        val shown = try {
+            startForeground(NOTIF_MAIN, buildMain("Подключаюсь к сообществу…"))
+            true
+        } catch (t: Throwable) {
+            Log.w(TAG, "startForeground: " + t.message)
+            false
+        }
+
         val token = resolveToken(this)
         val group = resolveGroup(this)
-        if (token.isBlank() || group <= 0L) {
+        if (!shown || token.isBlank() || group <= 0L) {
+            prefs.edit().putBoolean(KEY_RUNNING, false).apply()
             stopSelf()
             return START_NOT_STICKY
         }
 
         prefs.edit().putBoolean(KEY_RUNNING, true).apply()
 
-        try {
-            startForeground(NOTIF_MAIN, buildMain("Подключаюсь к сообществу…"))
-        } catch (t: Throwable) {
-            Log.w(TAG, "startForeground: " + t.message)
-            prefs.edit().putBoolean(KEY_RUNNING, false).apply()
-            stopSelf()
-            return START_NOT_STICKY
-        }
-
         if (worker == null) {
-            client = VkClient(token, group)
+            val vk = VkClient(token, group)
+            client = vk
             running = true
             worker = Thread({ loop() }, "hryu-vk").apply {
+                isDaemon = true
+                start()
+            }
+
+            // Если прошлый запуск упал — сообщаем об этом хозяину пульта.
+            Thread { runCatching { reportCrash(vk) } }.apply {
                 isDaemon = true
                 start()
             }
@@ -154,6 +164,7 @@ class PultService : Service() {
     private fun loop() {
         val vk = client ?: return
         var longPoll = vk.longPollServer()
+        var announced = false
 
         while (running) {
             if (longPoll == null) {
@@ -171,11 +182,14 @@ class PultService : Service() {
                 continue
             }
 
-            val (ts, updates) = result
-            longPoll = VkClient.LongPoll(longPoll.server, longPoll.key, ts)
-            if (updates.isNotEmpty()) {
+            if (!announced) {
+                announced = true
+                Log.i(TAG, "VK long poll подключён")
                 updateMain("Пульт на связи, жду команды")
             }
+
+            val (ts, updates) = result
+            longPoll = VkClient.LongPoll(longPoll.server, longPoll.key, ts)
 
             for (update in updates) {
                 if (update.optString("type") != "message_new") continue
@@ -209,6 +223,7 @@ class PultService : Service() {
         }
 
         val command = text.removePrefix("/").substringBefore(' ').substringBefore('@').lowercase()
+        Log.i(TAG, "команда: " + command)
         val answer = execute(command)
 
         val reply = if (!outgoing) answer else null
@@ -278,7 +293,24 @@ class PultService : Service() {
             appendLine("Телефон: " + (Build.MANUFACTURER + " " + Build.MODEL).trim())
             appendLine("Заряд: " + if (battery >= 0) "$battery%" else "неизвестно")
             appendLine("Громкость: $volume")
+            val crash = CrashLog.read(this@PultService)
+            if (crash != null) {
+                val line = crash.lineSequence().firstOrNull {
+                    it.contains("Exception") || it.contains("Error")
+                }
+                appendLine("Последний сбой: " + (line ?: "был, подробности ниже"))
+            }
             append("Пульт: слушаю сообщество")
+        }
+    }
+
+    /** Пересылает хозяину причину прошлого падения приложения. */
+    private fun reportCrash(vk: VkClient) {
+        val owner = prefs.getLong(KEY_OWNER, 0L)
+        if (owner <= 0L) return
+        val text = CrashLog.read(this) ?: return
+        if (vk.send(owner, "💥 Прошлый запуск упал:\n" + text.take(900))) {
+            CrashLog.clear(this)
         }
     }
 
