@@ -152,13 +152,24 @@ class PultService : Service() {
 
             if (response == null) {
                 errors++
+                if (errors == 3) {
+                    updateMain("Нет связи с api.telegram.org — проверь сеть или включи VPN")
+                }
                 sleep(minOf(30000L, 1500L * errors))
                 continue
             }
-            errors = 0
+            if (errors > 0) {
+                errors = 0
+                updateMain("Слушаю Telegram-бота: /prank, /oink, /stop")
+            }
 
             if (!response.optBoolean("ok")) {
-                sleep(5000L)
+                val code = response.optInt("error_code", 0)
+                updateMain(
+                    if (code == 401) "Telegram не принял токен бота"
+                    else "Telegram ответил ошибкой $code"
+                )
+                sleep(15000L)
                 continue
             }
 
@@ -337,6 +348,16 @@ class PultService : Service() {
             @Suppress("DEPRECATION")
             Notification.Builder(this)
         }
+
+    /** Обновляет текст уже висящего уведомления пульта. */
+    private fun updateMain(text: String) {
+        runCatching {
+            notifications.notify(
+                NOTIF_MAIN,
+                mainNotification("Хрю-пульт включён", text)
+            )
+        }
+    }
 
     private fun mainNotification(title: String, text: String): Notification {
         val open = PendingIntent.getActivity(
