@@ -5,6 +5,7 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.IO;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using Microsoft.Win32;
@@ -23,6 +24,7 @@ namespace HryuPc
             bool mute = false;
             bool keepVolume = false;
             bool restoreOnly = false;
+            bool checkSound = false;
             string artPath = null;
             int seconds = 30;
 
@@ -31,6 +33,7 @@ namespace HryuPc
                 string a = args[i].ToLowerInvariant();
                 if (a == "--test") { test = true; mute = true; seconds = 8; }
                 else if (a == "--mute") mute = true;
+                else if (a == "--check-sound") checkSound = true;
                 else if (a == "--no-volume") keepVolume = true;
                 else if (a == "--restore") restoreOnly = true;
                 else if (a == "--art")
@@ -49,6 +52,19 @@ namespace HryuPc
             if (restoreOnly)
             {
                 WallpaperGuard.RestoreSaved();
+                return;
+            }
+
+            if (checkSound)
+            {
+                var player = new OinkPlayer(new Random());
+                Trace.Write("проверка звука: " + player.Count + " файлов");
+                for (int i = 0; i < player.Count; i++)
+                {
+                    player.PlayOnly(i);
+                    System.Threading.Thread.Sleep(350);
+                }
+                player.Dispose();
                 return;
             }
 
@@ -1285,6 +1301,58 @@ namespace HryuPc
         }
     }
 
+    /// <summary>Встроенные файлы: фото свиньи и настоящие хрюки с Wikimedia Commons.</summary>
+    static class Embeds
+    {
+        public static byte[] Read(string name)
+        {
+            try
+            {
+                Assembly assembly = Assembly.GetExecutingAssembly();
+                using (Stream stream = assembly.GetManifestResourceStream("HryuPc." + name))
+                {
+                    if (stream == null) return null;
+                    var buffer = new byte[stream.Length];
+                    int read = 0;
+                    while (read < buffer.Length)
+                    {
+                        int chunk = stream.Read(buffer, read, buffer.Length - read);
+                        if (chunk <= 0) break;
+                        read += chunk;
+                    }
+                    return buffer;
+                }
+            }
+            catch (Exception ex)
+            {
+                Trace.Write("ресурс " + name + " не прочитан: " + ex.Message);
+                return null;
+            }
+        }
+
+        public static Bitmap Image(string name)
+        {
+            byte[] bytes = Read(name);
+            if (bytes == null) return null;
+            try
+            {
+                using (var ms = new MemoryStream(bytes))
+                {
+                    // Копируем в свой Bitmap, чтобы не держать поток открытым.
+                    using (var loaded = new Bitmap(ms))
+                    {
+                        return new Bitmap(loaded);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Trace.Write("картинка " + name + " не открылась: " + ex.Message);
+                return null;
+            }
+        }
+    }
+
     // --------------------------------------------------------------- арт
 
     static class PigArt
@@ -1426,6 +1494,80 @@ namespace HryuPc
         }
 
         public static Bitmap Wallpaper(int w, int h, float k)
+        {
+            Bitmap photo = Embeds.Image("pig.jpg");
+            if (photo != null)
+            {
+                return PhotoWallpaper(photo, w, h, k);
+            }
+
+            // Запасной вариант, если ресурс не встроился: рисуем свинку кодом.
+            return DrawnWallpaper(w, h, k);
+        }
+
+        static Bitmap PhotoWallpaper(Bitmap photo, int w, int h, float k)
+        {
+            var bmp = new Bitmap(w, h);
+            using (Graphics g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.TextRenderingHint = TextRenderingHint.AntiAlias;
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+
+                // Вписываем фото по принципу «заполнить экран», лишнее обрезаем.
+                float scale = Math.Max((float)w / photo.Width, (float)h / photo.Height);
+                float dw = photo.Width * scale;
+                float dh = photo.Height * scale;
+                float dx = (w - dw) / 2f;
+                float dy = (h - dh) / 2f;
+                g.DrawImage(photo, dx, dy, dw, dh);
+
+                // Лёгкая розовая вуаль, чтобы обои выглядели «пранковые».
+                using (var veil = new SolidBrush(Color.FromArgb(30, 255, 120, 170)))
+                {
+                    g.FillRectangle(veil, 0, 0, w, h);
+                }
+
+                // Затемнение по краям, чтобы иконки читались.
+                using (var vignette = new GraphicsPath())
+                {
+                    vignette.AddEllipse(-w * 0.25f, -h * 0.35f, w * 1.5f, h * 1.7f);
+                    using (var path = new Region(new Rectangle(0, 0, w, h)))
+                    {
+                        path.Exclude(vignette);
+                        using (var dark = new SolidBrush(Color.FromArgb(70, 40, 10, 30)))
+                        {
+                            g.FillRegion(dark, path);
+                        }
+                    }
+                }
+
+                using (var shade = new LinearGradientBrush(
+                    new Rectangle(0, (int)(h * 0.72f), w, (int)(h * 0.28f)),
+                    Color.FromArgb(0, 30, 8, 20),
+                    Color.FromArgb(165, 30, 8, 20),
+                    90f))
+                {
+                    g.FillRectangle(shade, 0, h * 0.72f, w, h * 0.28f);
+                }
+
+                using (var ink = new SolidBrush(Color.FromArgb(235, 255, 240, 246)))
+                using (var big = new Font("Segoe UI", 46 * k, FontStyle.Bold))
+                {
+                    g.DrawString("ХРЮ", big, ink, new PointF(w * 0.05f, h * 0.83f));
+                }
+
+                using (var ink = new SolidBrush(Color.FromArgb(200, 255, 214, 228)))
+                using (var small = new Font("Segoe UI", 14 * k, FontStyle.Bold))
+                {
+                    g.DrawString("свинка уже здесь", small, ink, new PointF(w * 0.055f, h * 0.80f));
+                }
+            }
+            return bmp;
+        }
+
+        static Bitmap DrawnWallpaper(int w, int h, float k)
         {
             var bmp = new Bitmap(w, h);
             using (Graphics g = Graphics.FromImage(bmp))
@@ -1692,17 +1834,29 @@ namespace HryuPc
             try
             {
                 Directory.CreateDirectory(Trace.Dir);
-                for (int i = 0; i < 4; i++)
+
+                // Настоящие хрюки (Wikimedia Commons, CC): пишем во временную папку,
+                // потому что PlaySound умеет играть только файлы.
+                string[] names = { "oink1", "oink2", "oink3", "oink4", "oink5", "oink6", "oink7", "oink8" };
+                for (int i = 0; i < names.Length; i++)
                 {
-                    string file = Path.Combine(Trace.Dir, "oink" + i + ".wav");
-                    File.WriteAllBytes(file, Wav(OinkSynth.Oink(rnd)));
+                    byte[] wav = Embeds.Read(names[i] + ".wav");
+                    if (wav == null) continue;
+                    string file = Path.Combine(Trace.Dir, names[i] + ".wav");
+                    File.WriteAllBytes(file, wav);
                     files.Add(file);
                 }
-                for (int i = 0; i < 2; i++)
+
+                // Совсем нет записей — синтезируем, чтобы пранк не остался беззвучным.
+                if (files.Count == 0)
                 {
-                    string file = Path.Combine(Trace.Dir, "squeal" + i + ".wav");
-                    File.WriteAllBytes(file, Wav(OinkSynth.Squeal(rnd)));
-                    files.Add(file);
+                    Trace.Write("записи не встроились, синтезирую хрюк");
+                    for (int i = 0; i < 4; i++)
+                    {
+                        string file = Path.Combine(Trace.Dir, "synth" + i + ".wav");
+                        File.WriteAllBytes(file, Wav(OinkSynth.Oink(rnd)));
+                        files.Add(file);
+                    }
                 }
             }
             catch (Exception ex)
@@ -1728,6 +1882,16 @@ namespace HryuPc
             {
                 Trace.Write("PlaySound: " + ex.Message);
             }
+        }
+
+        public void PlayOnly(int index)
+        {
+            if (index < 0 || index >= files.Count) return;
+            try
+            {
+                PlaySound(files[index], IntPtr.Zero, 0x00020000 | 0x00000001 | 0x00000002);
+            }
+            catch { }
         }
 
         public void Stop()
